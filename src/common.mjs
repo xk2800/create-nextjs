@@ -8,6 +8,9 @@ export const TEMPLATE_TAG = process.env.CREATE_NEXTJS_TAG || (process.argv.inclu
 // Local template working copy to use instead of npm/GitHub; `create-nextjs-beta-local` sets this.
 export const LOCAL = process.env.CREATE_NEXTJS_LOCAL && resolve(process.env.CREATE_NEXTJS_LOCAL);
 export const LOCAL_TGZ = 'nextjs-template-local.tgz';
+// App postinstall that lists packages older than the installed template's. Loaded by name and the
+// error swallowed, so downgrading to a release without the check can't break an install.
+export const CHECK_DEPS_HOOK = `node -e "import('${TEMPLATE_PKG}/check-deps').catch(()=>{})"`;
 
 // Pack exactly what `npm publish` would ship into <dest>/LOCAL_TGZ.
 export async function packLocal(dest) {

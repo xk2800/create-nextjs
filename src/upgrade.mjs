@@ -9,10 +9,10 @@
 // unpublished template changes can be tried in a real app before releasing.
 import * as p from '@clack/prompts';
 import { execa } from 'execa';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { TEMPLATE_PKG, TEMPLATE_TAG, LOCAL, LOCAL_TGZ, packLocal } from './common.mjs';
+import { TEMPLATE_PKG, TEMPLATE_TAG, LOCAL, LOCAL_TGZ, CHECK_DEPS_HOOK, packLocal } from './common.mjs';
 
 const cwd = process.cwd();
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf-8'));
@@ -114,7 +114,28 @@ if (tsc.exitCode === 0) {
   p.log.warn((tsc.stdout || tsc.stderr).split('\n').slice(0, 30).join('\n'));
 }
 
+// --- dependency versions ---
 const notes = [];
+const checkDeps = join(cwd, 'node_modules', TEMPLATE_PKG, 'scripts/check-deps.mjs');
+if (existsSync(checkDeps)) {
+  // Run it here too: the postinstall output was captured by the install above.
+  const { stdout } = await execa(process.execPath, [checkDeps], { cwd, reject: false });
+  if (stdout.trim()) p.log.warn(stdout.trim());
+
+  const appPkg = readJson(pkgPath); // re-read: `bun add` rewrote it
+  if (!appPkg.scripts?.postinstall?.includes(`${TEMPLATE_PKG}/check-deps`)) {
+    // An existing postinstall is the user's to edit.
+    if (appPkg.scripts?.postinstall) {
+      notes.push(`To check versions after manual upgrades too, add to your postinstall script: ${CHECK_DEPS_HOOK}`);
+    } else {
+      const add = await p.confirm({ message: 'Add a postinstall script so this check also runs after manual upgrades?' });
+      if (!p.isCancel(add) && add) {
+        appPkg.scripts = { ...appPkg.scripts, postinstall: CHECK_DEPS_HOOK };
+        writeFileSync(pkgPath, JSON.stringify(appPkg, null, 2) + '\n');
+      }
+    }
+  }
+}
 if (newMigrations.length) notes.push(`Commit the new migration: ${newMigrations.join(', ')}`);
 if (tsc.exitCode !== 0) notes.push('Fix the type errors above — the template API changed');
 if (LOCAL) notes.push(`Don't commit ${LOCAL_TGZ} or the file: dependency — run \`create-nextjs upgrade\` again once the template is published`);

@@ -100,6 +100,17 @@ What it does:
 2. 🧬 Runs `drizzle-kit generate` so any template schema change gets its own migration.
 3. 🗄️ Offers to apply it with your `migrate:dev` / `db:migrate` script (off by default, since it touches the database).
 4. 🔍 Type-checks the app so breaking API changes show up immediately.
+5. 📋 Lists packages your app has on older versions than the new template release, with the `bun add` commands to update them. Nothing is changed for you.
+
+### 📋 Version check after manual upgrades
+
+If the template release includes the check, new apps also run it from `postinstall`, so it shows after `bun add`, `bun install` and `bun update`. In an existing app, `upgrade` offers to add the script. If you only upgrade by hand, add it to `scripts` in `package.json` once:
+
+```json
+"postinstall": "node -e \"import('@xk2800/nextjs-template/check-deps').catch(()=>{})\""
+```
+
+It only prints and never fails an install. npm doesn't run it after `npm install <package>`.
 
 ### 🧪 Testing unpublished template changes
 

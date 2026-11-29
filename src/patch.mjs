@@ -4,7 +4,7 @@ import * as p from '@clack/prompts';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync, statSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { TEMPLATE_PKG, LOCAL, LOCAL_TGZ } from './common.mjs';
+import { TEMPLATE_PKG, LOCAL, LOCAL_TGZ, CHECK_DEPS_HOOK } from './common.mjs';
 
 // Scaffolded apps depend on the template package, so a version bump is how
 // they get fixes. Every local file the package also provides is replaced by a
@@ -136,6 +136,20 @@ export function patchTemplate(targetDir, { pkgName, templateVersion, modules, db
     // Cosmetic: a leftover link 404s but the app works, so warn instead of failing.
     if (existsSync(join(targetDir, file))) try { edit(file, pattern, ''); } catch (err) { p.log.warn(err.message); }
   }
+  // The template website's demo extras (visitor-chosen mobile nav) are website-only: drop the folder
+  // and every line the template tags `@demo`. A template without the marker is left alone.
+  rmSync(join(targetDir, 'components/demo'), { recursive: true, force: true });
+  rmSync(join(targetDir, 'cypress/e2e/mobile-nav-demo.cy.ts'), { force: true });
+  const demoLayout = join(targetDir, 'app/dashboard/layout.tsx');
+  if (existsSync(demoLayout)) {
+    const src = readFileSync(demoLayout, 'utf-8');
+    if (src.includes('@demo')) {
+      const stripped = src.split('\n').filter((line) => !line.includes('@demo')).join('\n');
+      // throw, not warn: the import would no longer resolve and the app wouldn't build
+      if (stripped.includes('components/demo')) throw new Error('Template changed: app/dashboard/layout.tsx still uses components/demo outside @demo lines. Please report this.');
+      writeFileSync(demoLayout, stripped);
+    }
+  }
   if (!modules.includes('docker')) {
     rmSync(join(targetDir, 'Dockerfile'), { force: true });
     rmSync(join(targetDir, '.dockerignore'), { force: true });
@@ -150,6 +164,8 @@ export function patchTemplate(targetDir, { pkgName, templateVersion, modules, db
   pkg.scripts.doctor = 'bun --env-file=.env.development scripts/doctor.ts';
   pkg.scripts.build = 'next build';
   pkg.scripts.typecheck = 'tsc --noEmit';
+  // Only template releases that ship the check get the hook.
+  if (tplPkg.exports?.['./check-deps']) pkg.scripts.postinstall = [pkg.scripts.postinstall, CHECK_DEPS_HOOK].filter(Boolean).join(' && ');
   delete pkg.scripts['bump-version'];
   delete pkg.scripts['docs:dev'];
   if (pkg.scripts.test) pkg.scripts.test = pkg.scripts.test.replace(' && bun scripts/bump-version.test.ts', '');

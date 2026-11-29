@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { patchTemplate, moveIntoTarget, removeFailed } from '../src/patch.mjs';
-import { TEMPLATE_PKG, LOCAL } from '../src/common.mjs';
+import { TEMPLATE_PKG, LOCAL, CHECK_DEPS_HOOK } from '../src/common.mjs';
 
 const opts = { pkgName: 'my-app', templateVersion: '1.2.3', modules: [], dbDriver: 'neon', adminEmail: 'a$&$1@b.co' }; // `$` patterns must stay literal
 
@@ -34,6 +34,11 @@ test('patches the fixture template', () => {
     expect(read('lib/util.ts')).toBe(`export * from '${TEMPLATE_PKG}/lib/util';\n`);
     expect(read('components/ui/button.tsx')).toBe(`export * from '${TEMPLATE_PKG}/components/ui/button';\n`);
     expect(read('app/page.tsx')).not.toContain('/features');
+    // website-only demo code: folder and spec deleted, layout loses every @demo line and still reads fine
+    expect(existsSync(join(dir, 'components/demo'))).toBe(false);
+    expect(existsSync(join(dir, 'cypress/e2e/mobile-nav-demo.cy.ts'))).toBe(false);
+    expect(read('app/dashboard/layout.tsx')).not.toMatch(/demo/i);
+    expect(read('app/dashboard/layout.tsx')).toContain('let mobileNav = "tabs"');
     expect(read('.env.development')).toContain('DATABASE_URL=\nDB_DRIVER=neon\n');
     expect(read('.env.development')).toContain('ADMIN_EMAIL=a$&$1@b.co\n');
     expect(read('.env.development')).toStartWith('PORT=3000\n'); // trailing comment replaced too
@@ -41,9 +46,24 @@ test('patches the fixture template', () => {
     expect(pkg.dependencies[TEMPLATE_PKG]).toBe(LOCAL ? 'file:./nextjs-template-local.tgz' : '^1.2.3');
     expect(pkg.scripts.test).toBe('bun test');
     expect(pkg.scripts['dev:doppler']).toBeUndefined();
+    expect(pkg.scripts.postinstall).toBeUndefined(); // this template version doesn't ship check-deps
     expect(pkg.devDependencies.tsup).toBeUndefined();
     for (const gone of ['.github', 'maintainer notes', '.create-nextjs-ignore', 'tsup.config.ts']) expect(existsSync(join(dir, gone))).toBe(false);
   } finally { done(); }
+});
+
+test('adds the postinstall check only when the template ships it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'create-nextjs-test-'));
+  try {
+    cpSync(join(import.meta.dir, 'fixture'), dir, { recursive: true });
+    const pkgPath = join(dir, 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+    pkg.exports = { ...pkg.exports, './check-deps': './scripts/check-deps.mjs' };
+    pkg.scripts.postinstall = 'echo mine';
+    writeFileSync(pkgPath, JSON.stringify(pkg));
+    patchTemplate(dir, opts);
+    expect(JSON.parse(readFileSync(pkgPath, 'utf-8')).scripts.postinstall).toBe(`echo mine && ${CHECK_DEPS_HOOK}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('fails loudly when a required patch no longer matches', () => {
@@ -130,4 +150,12 @@ test.skipIf(!LOCAL)('patches the real template at CREATE_NEXTJS_LOCAL', () => {
     expectCommon(read);
     for (const gone of ['.github', 'gemini files', '.create-nextjs-ignore']) expect(existsSync(join(dir, gone))).toBe(false);
   } finally { done(); }
+});
+
+test('fails loudly when the layout uses components/demo outside @demo lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'create-nextjs-test-'));
+  cpSync(join(import.meta.dir, 'fixture'), dir, { recursive: true });
+  const layout = join(dir, 'app/dashboard/layout.tsx');
+  writeFileSync(layout, readFileSync(layout, 'utf-8') + 'import "@/components/demo/other"\n');
+  try { expect(() => patchTemplate(dir, opts)).toThrow(/components\/demo/); } finally { rmSync(dir, { recursive: true, force: true }); }
 });
