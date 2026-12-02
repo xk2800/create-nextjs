@@ -1,7 +1,8 @@
 // `create-nextjs upgrade [version]` — run inside an app scaffolded from the
-// template. Bumps @xk2800/nextjs-template, generates a migration if the
-// template's schema changed, offers to apply it, and type-checks the app so
-// breaking changes show up straight away.
+// template. Bumps @xk2800/nextjs-template, offers to update the packages it moved
+// forward (breaking ones are only listed), generates a migration if the template's schema
+// changed, offers to apply it, and type-checks the app so breaking changes show
+// up straight away.
 //
 // Same env switches as scaffolding: CREATE_NEXTJS_TAG picks the npm dist-tag
 // (`create-nextjs-beta upgrade` → beta), CREATE_NEXTJS_LOCAL installs a packed
@@ -11,8 +12,10 @@ import * as p from '@clack/prompts';
 import { execa } from 'execa';
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { styleText } from 'node:util';
 
 import { TEMPLATE_PKG, TEMPLATE_TAG, LOCAL, LOCAL_TGZ, CHECK_DEPS_HOOK, packLocal } from './common.mjs';
+import { isBreaking, addCommands } from './deps.mjs';
 
 const cwd = process.cwd();
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf-8'));
@@ -44,37 +47,77 @@ if (LOCAL) {
   }
 }
 
-if (!LOCAL && target === current) {
-  p.outro(`Already on ${TEMPLATE_PKG}@${current}.`);
-  process.exit(0);
+// Already there (e.g. upgraded by hand): skip the template install, still check the other packages.
+const upToDate = !LOCAL && target === current;
+if (upToDate) {
+  p.log.info(`Already on ${TEMPLATE_PKG}@${current}. Checking your other packages.`);
+} else {
+  const go = await p.confirm({
+    message: `Upgrade ${TEMPLATE_PKG} ${current} → ${LOCAL ? `local working copy (${target}, ${LOCAL})` : target}?`,
+  });
+  if (p.isCancel(go) || !go) { p.cancel('Cancelled'); process.exit(0); }
 }
-
-const go = await p.confirm({
-  message: `Upgrade ${TEMPLATE_PKG} ${current} → ${LOCAL ? `local working copy (${target}, ${LOCAL})` : target}?`,
-});
-if (p.isCancel(go) || !go) { p.cancel('Cancelled'); process.exit(0); }
 
 const s = p.spinner();
 
 // --- install ---
-if (LOCAL) {
-  s.start('Building local template package');
-  await packLocal(cwd);
-  s.stop('Built');
+if (!upToDate) {
+  if (LOCAL) {
+    s.start('Building local template package');
+    await packLocal(cwd);
+    s.stop('Built');
+  }
+  s.start('Installing');
+  // Keep the app's existing range style: ^/~ stay, an exact pin stays exact.
+  const prefix = spec.match(/^[\^~]/)?.[0] ?? '';
+  const addArgs = LOCAL
+    ? ['add', `${TEMPLATE_PKG}@file:./${LOCAL_TGZ}`]
+    : ['add', `${TEMPLATE_PKG}@${prefix}${target}`, ...(prefix ? [] : ['--exact'])];
+  const install = await execa('bun', addArgs, { cwd, reject: false });
+  if (install.exitCode !== 0) {
+    s.stop('Install failed');
+    p.cancel(install.stderr || install.stdout);
+    process.exit(1);
+  }
+  s.stop(`Installed ${TEMPLATE_PKG}@${target}`);
 }
-s.start('Installing');
-// Keep the app's existing range style: ^/~ stay, an exact pin stays exact.
-const prefix = spec.match(/^[\^~]/)?.[0] ?? '';
-const addArgs = LOCAL
-  ? ['add', `${TEMPLATE_PKG}@file:./${LOCAL_TGZ}`]
-  : ['add', `${TEMPLATE_PKG}@${prefix}${target}`, ...(prefix ? [] : ['--exact'])];
-const install = await execa('bun', addArgs, { cwd, reject: false });
-if (install.exitCode !== 0) {
-  s.stop('Install failed');
-  p.cancel(install.stderr || install.stdout);
-  process.exit(1);
+
+// --- other packages ---
+// Before migrations and the type-check, so both run against the final versions.
+const checkDeps = join(cwd, 'node_modules', TEMPLATE_PKG, 'scripts/check-deps.mjs');
+const hasCheck = existsSync(checkDeps);
+let breaking = [];
+let failed = [];
+let skipped = []; // the user said no
+let report = ''; // text from a release whose check can't give JSON
+if (hasCheck) {
+  const { stdout } = await execa(process.execPath, [checkDeps, '--json'], { cwd, reject: false });
+  let outdated = [];
+  try { outdated = JSON.parse(stdout || '[]'); } catch { report = stdout.trim(); }
+  breaking = outdated.filter(isBreaking);
+  const safe = outdated.filter((o) => !isBreaking(o));
+  let update = false;
+  if (safe.length) {
+    p.log.warn([
+      `${safe.length} package(s) need a version update:`,
+      ...safe.map((o) => `  ${o.name}  ${o.installed} → ${o.wanted}`),
+    ].join('\n'));
+    const answer = await p.confirm({ message: 'Update them all now?' });
+    update = !p.isCancel(answer) && answer;
+    if (!update) skipped = addCommands(safe);
+  }
+  if (update) {
+    const failures = [];
+    s.start(`Updating ${safe.length} package(s)`);
+    for (const args of addCommands(safe)) {
+      const add = await execa('bun', args, { cwd, reject: false });
+      if (add.exitCode !== 0) failures.push({ args, output: add.stderr || add.stdout });
+    }
+    s.stop(failures.length ? 'Some package updates failed' : 'Packages updated');
+    for (const f of failures) p.log.error(`bun ${f.args.join(' ')}\n${f.output}`);
+    failed = failures.map((f) => f.args);
+  }
 }
-s.stop(`Installed ${TEMPLATE_PKG}@${target}`);
 
 // --- migrations ---
 // `generate` only diffs the schema against the migrations folder; no DB needed.
@@ -114,14 +157,9 @@ if (tsc.exitCode === 0) {
   p.log.warn((tsc.stdout || tsc.stderr).split('\n').slice(0, 30).join('\n'));
 }
 
-// --- dependency versions ---
+// --- postinstall check ---
 const notes = [];
-const checkDeps = join(cwd, 'node_modules', TEMPLATE_PKG, 'scripts/check-deps.mjs');
-if (existsSync(checkDeps)) {
-  // Run it here too: the postinstall output was captured by the install above.
-  const { stdout } = await execa(process.execPath, [checkDeps], { cwd, reject: false });
-  if (stdout.trim()) p.log.warn(stdout.trim());
-
+if (hasCheck) {
   const appPkg = readJson(pkgPath); // re-read: `bun add` rewrote it
   if (!appPkg.scripts?.postinstall?.includes(`${TEMPLATE_PKG}/check-deps`)) {
     // An existing postinstall is the user's to edit.
@@ -136,9 +174,21 @@ if (existsSync(checkDeps)) {
     }
   }
 }
+if (skipped.length) notes.push('Update the packages later with:', ...skipped.map((args) => `  bun ${args.join(' ')}`));
 if (newMigrations.length) notes.push(`Commit the new migration: ${newMigrations.join(', ')}`);
 if (tsc.exitCode !== 0) notes.push('Fix the type errors above — the template API changed');
 if (LOCAL) notes.push(`Don't commit ${LOCAL_TGZ} or the file: dependency — run \`create-nextjs upgrade\` again once the template is published`);
 notes.push('What changed: https://github.com/xk2800/nextjs-template/releases');
 p.note(notes.join('\n'), 'Next steps');
 p.outro('Upgrade done');
+
+// Last, so it isn't scrolled away by anything above.
+const red = (text) => console.log(styleText('red', text));
+if (report) red(report);
+if (failed.length) red(`These updates failed. Run them yourself:\n${failed.map((args) => `  bun ${args.join(' ')}`).join('\n')}\n`);
+if (breaking.length) {
+  red([
+    'Not updated, these may have breaking changes. Check their release notes, then update one at a time:',
+    ...breaking.map((o) => `  ${o.name}  ${o.installed} → ${o.wanted}    bun ${addCommands([o])[0].join(' ')}`),
+  ].join('\n'));
+}
