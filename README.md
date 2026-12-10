@@ -37,7 +37,7 @@ bunx @xk2800/create-nextjs --beta
 |---|---|
 | 📛 **Project name** | Becomes the folder name and the `package.json` name. Use `.` to scaffold into the current folder (it must be empty apart from harmless files like `.git`, `.gitignore`, `.DS_Store`, `.vscode`). |
 | 🗄️ **Database driver** | `pg` (local/self-hosted Postgres) or `neon` (Neon serverless). |
-| 👑 **First admin email** | Optional. Saved as `ADMIN_EMAIL` in `.env.development`. Whoever signs up with it becomes the first admin ([details below](#first-admin)). |
+| 👑 **First admin email** | Optional. Only asked on template 0.7.2 or newer (currently `--beta`). Saved as `ADMIN_EMAIL` in `.env.development`. Whoever signs up with it becomes the first admin ([details below](#first-admin)). |
 | 🧩 **Optional modules** | Doppler secrets, Resend email, Docker (`Dockerfile` + `.dockerignore`). |
 
 ### 🛠️ What happens next

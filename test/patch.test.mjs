@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { patchTemplate, moveIntoTarget, removeFailed } from '../src/patch.mjs';
-import { TEMPLATE_PKG, LOCAL, CHECK_DEPS_HOOK } from '../src/common.mjs';
+import { TEMPLATE_PKG, LOCAL, CHECK_DEPS_HOOK, hasAdminEmail } from '../src/common.mjs';
 
 const opts = { pkgName: 'my-app', templateVersion: '1.2.3', modules: [], dbDriver: 'neon', adminEmail: 'a$&$1@b.co' }; // `$` patterns must stay literal
 
@@ -82,6 +82,11 @@ test('fails loudly when the env example loses a key', () => {
     writeFileSync(join(dir, '.env.development.example'), 'PORT=\nBASE_URL=\nBETTER_AUTH_URL=\nDATABASE_URL=\n');
     expect(() => patchTemplate(dir, opts)).toThrow('no BETTER_AUTH_SECRET= line');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('asks for an admin email only on templates that support it', () => {
+  for (const v of ['0.7.2', '0.7.2-beta.12', '0.10.0', '1.0.0']) expect(hasAdminEmail(v)).toBe(true);
+  for (const v of ['0.7.0', '0.7.1-beta.18', '0.6.9']) expect(hasAdminEmail(v)).toBe(false);
 });
 
 test('refuses .create-nextjs-ignore entries outside the project', () => {

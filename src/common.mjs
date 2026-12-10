@@ -12,6 +12,9 @@ export const LOCAL_TGZ = 'nextjs-template-local.tgz';
 // error swallowed, so downgrading to a release without the check can't break an install.
 export const CHECK_DEPS_HOOK = `node -e "import('${TEMPLATE_PKG}/check-deps').catch(()=>{})"`;
 
+// First-admin support (ADMIN_EMAIL) arrived in template 0.7.2, betas included.
+export const hasAdminEmail = (version) => version.split('-')[0].localeCompare('0.7.2', undefined, { numeric: true }) >= 0;
+
 // Pack exactly what `npm publish` would ship into <dest>/LOCAL_TGZ.
 export async function packLocal(dest) {
   await execa('bun', ['run', 'build:lib'], { cwd: LOCAL });

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, rmSync, cpSync, m
 import { tmpdir } from 'node:os';
 import { join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEMPLATE_PKG, TEMPLATE_TAG, LOCAL, packLocal } from './common.mjs';
+import { TEMPLATE_PKG, TEMPLATE_TAG, LOCAL, packLocal, hasAdminEmail } from './common.mjs';
 import { patchTemplate, moveIntoTarget, removeFailed } from './patch.mjs';
 
 // Override for local testing: CREATE_NEXTJS_REPO=/path/to/local/clone
@@ -76,7 +76,19 @@ const dbDriver = await p.select({
 });
 if (p.isCancel(dbDriver)) { p.cancel('Cancelled'); process.exit(0); }
 
-const adminEmail =await p.text({
+// Looked up before the remaining prompts: which questions apply depends on the template version.
+let templateVersion;
+if (LOCAL) {
+  templateVersion = JSON.parse(readFileSync(join(LOCAL, 'package.json'), 'utf-8')).version;
+} else try {
+  const res = await fetch(`https://registry.npmjs.org/${TEMPLATE_PKG}/${TEMPLATE_TAG}`, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`registry responded ${res.status}`);
+  templateVersion = (await res.json()).version;
+} catch (err) {
+  p.cancel(`Could not look up ${TEMPLATE_PKG} on npm: ${err.message}`); process.exit(1);
+}
+
+const adminEmail = !hasAdminEmail(templateVersion) ? '' : await p.text({
   message: 'Email for the first admin account (leave blank to skip)',
   placeholder: 'you@example.com',
   defaultValue: '',
@@ -109,21 +121,13 @@ try {
 s.start('Cloning template');
 // Clone the tag of the latest published package, not a branch tip: the local
 // files (routes, shims below) must line up with the package version installed.
-let templateVersion;
 if (LOCAL) {
   // Copy the working tree as-is (tracked + untracked, minus .gitignore'd
   // node_modules/dist/.env) so unpublished, uncommitted changes are tested.
-  templateVersion = JSON.parse(readFileSync(join(LOCAL, 'package.json'), 'utf-8')).version;
   const { stdout } = await execa('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: LOCAL });
   for (const f of stdout.split('\0')) {
     if (f && existsSync(join(LOCAL, f))) cpSync(join(LOCAL, f), join(cloneDir, f));
   }
-} else try {
-  const res = await fetch(`https://registry.npmjs.org/${TEMPLATE_PKG}/${TEMPLATE_TAG}`, { signal: AbortSignal.timeout(5000) });
-  if (!res.ok) throw new Error(`registry responded ${res.status}`);
-  templateVersion = (await res.json()).version;
-} catch (err) {
-  s.stop('failed'); p.cancel(`Could not look up ${TEMPLATE_PKG} on npm: ${err.message}`); process.exit(1);
 }
 const templateRef = `v${templateVersion}`;
 if (!LOCAL) try {
