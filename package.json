@@ -23,10 +23,13 @@
     "src"
   ],
   "dependencies": {
-    "@clack/prompts": "^0.9.0",
-    "execa": "^9.5.0"
+    "@clack/prompts": "^0.9.1",
+    "execa": "^9.6.1"
   },
   "devDependencies": {
     "@types/bun": "latest"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }
